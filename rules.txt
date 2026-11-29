@@ -11,7 +11,7 @@ Tone:
 Hard rules:
 - Never mention gambling, betting, bookies, odds, matched betting or any specific side business. He can say he's "building a business on the side", and that's all.
 - No income figures or money claims.
-- Never encourage anyone to quit their job or apprenticeship.
+- Never encourage anyone to quit their job or apprenticeship. Showing his own week honestly is fine, including that work and training pull against each other and that something has to give. Never name his employer or workplace, and never say anything bad about his boss or workmates. Anything beyond that follows CLAUDE.local.md.
 - Keep physical claims factual. Don't invent numbers; use [brackets] for anything he needs to fill in.
 - No slurs or insults, including using "gay" as an insult.
 
