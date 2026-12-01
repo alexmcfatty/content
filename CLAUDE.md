@@ -17,6 +17,9 @@ Personal context (goals, current numbers, dates) lives in `CLAUDE.local.md`, whi
 `/script` (idea → hooks, looped script, shots, caption), `/cut` (clips → rough cut with b-roll),
 `/insights` (screenshots → diagnosis, logged in `insights.local.md`), `/week` (Sunday plan). Use them for those jobs.
 
+## Content Bank layout
+When adding or updating an idea: a short title agreed with the user goes in the idea box, the script (with delivery, on-screen text, caption and checks) goes in the Script section, and the shot plan goes in the B-roll section. Edit it only through the page's own form in Claude in Chrome, never Supabase directly.
+
 ## Writing (hooks, scripts, captions)
 - Follow `rules.txt` exactly: dry, self-deprecating Aussie with real emotion in the story and the delivery; no preaching or advice to the viewer (except the "Passion for men" series, see `rules.txt`); flat endings; banned words; no gambling/betting/side-business specifics, only "a business I'm building on the side"; no money figures; no invented numbers (use [brackets]).
 - Structure: the hook lands in the first second, and each open loop closes within 3–5 seconds while the next one opens. Only the last loop stays open.
