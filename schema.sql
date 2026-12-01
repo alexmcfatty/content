@@ -9,6 +9,7 @@ create table if not exists public.ideas (
   series      text,
   status      text not null default 'Idea' check (status in ('Idea','Scripted','Filmed','Posted')),
   script      text,
+  broll       text,          -- b-roll structure: which shot over which line
   week_of     date,          -- Monday of the week it was picked for
   created_at  timestamptz not null default now(),
   updated_at  timestamptz not null default now()
@@ -46,3 +47,7 @@ create policy "own series" on public.series
 
 create trigger series_touch before update on public.series
   for each row execute function public.touch_updated_at();
+
+
+-- Added 2026-12: b-roll structure per idea. If your ideas table already exists, run just this line:
+alter table public.ideas add column if not exists broll text;

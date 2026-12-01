@@ -164,6 +164,11 @@ label.lbl{display:block;font-size:13px;color:var(--muted);margin:12px 0 5px}
     <label class="lbl" for="dScript">Your script</label>
     <textarea id="dScript" rows="12" placeholder="Paste or write the script here"></textarea>
     <button class="primary mt" style="width:100%" id="saveScript">Save script</button>
+
+    <h2>B-roll structure</h2>
+    <p class="muted" style="margin-top:-4px">Which shot goes over which line. One line per shot.</p>
+    <textarea id="dBroll" rows="10" placeholder="Hook: face, close, already moving&#10;&quot;5am. Freezing cold.&quot;: alarm going off, dark car park"></textarea>
+    <button class="primary mt" style="width:100%" id="saveBroll">Save b-roll</button>
     <p style="text-align:center;margin-top:22px"><button class="small danger" id="deleteIdea">Delete idea</button></p>
   </div>
 </div>
@@ -302,7 +307,7 @@ function makeStore(table, lsKey, defaults){
     }
   };
 }
-const store = makeStore('ideas', LS_KEY, { status:'Idea', script:null, week_of:null });
+const store = makeStore('ideas', LS_KEY, { status:'Idea', script:null, broll:null, week_of:null });
 const seriesStore = makeStore('series', 'cb_series_v1', { notes:null });
 
 let ideas = [];
@@ -500,6 +505,7 @@ function openIdea(id){
   refreshSeriesSelects();
   if(current.series && !seriesNames().includes(current.series)) $('dSeries').insertAdjacentHTML('beforeend', `<option value="${esc(current.series)}">${esc(current.series)}</option>`);
   $('dSeries').value=current.series||''; $('dStatus').value=current.status||'Idea'; $('dScript').value=current.script||'';
+  $('dBroll').value=current.broll||'';
   openSheet('ideaSheet');
 }
 async function patchCurrent(patch, msg){
@@ -517,6 +523,14 @@ $('saveScript').onclick = async ()=>{
   if(current && current.status==='Idea') patch.status='Scripted';
   await patchCurrent(patch, 'Script saved');
   if(current) $('dStatus').value=current.status;
+};
+$('saveBroll').onclick = async ()=>{
+  if(!current) return;
+  try{ const row = await store.update(current.id, { broll:$('dBroll').value||null }); setIdea(row); current=row; render(); toast('B-roll saved'); }
+  catch(e){
+    const missing = /broll/i.test(e.message||'');
+    toast(missing ? 'Not saved: add the broll column in Supabase first (see schema.sql)' : 'Not saved: '+e.message);
+  }
 };
 $('deleteIdea').onclick = async ()=>{
   if(!current || !confirm('Delete this idea?')) return;
