@@ -6,7 +6,7 @@ The script rules (voice, banned words, hard rules) are in `rules.txt`; these are
 ## Pace
 1. The hook is said within the first second. No intro, no "hey guys", no breath before it.
 2. The hook's question is answered within ~5 seconds. Never stack two open loops before closing one.
-3. Cut every pause longer than ~0.35s and every "um"/"uh". Keep a pause only when it's the point (e.g. after "For 42.").
+3. Cut every pause longer than ~0.2s (tighter than before, approved 2026-12-09 after comparing 0.35s and 0.2s cuts) and every "um"/"uh". Keep a pause only when it's the point (e.g. after "For 42."). Never go tighter than 0.2s with a 0.06s pad: at 0.12s real words started dropping.
 4. Fast sections change shot every 1–2 seconds. Slow sections (the turn of the story) can hold.
 5. 30–45s for normal videos; 60–90s only for a storytime that earns it.
 

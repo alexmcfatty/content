@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Example macOS launch agent: runs `inbox.py scan` whenever something changes in raw/.
+     Not installed by default. Replace /ABSOLUTE/PATH/TO with this folder, then copy to ~/Library/LaunchAgents/
+     and run: launchctl load ~/Library/LaunchAgents/com.contentbank.inbox.plist
+     Remove it with: launchctl unload ~/Library/LaunchAgents/com.contentbank.inbox.plist -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.contentbank.inbox</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>/ABSOLUTE/PATH/TO/tools/inbox.py</string>
+    <string>scan</string>
+  </array>
+  <key>WatchPaths</key><array><string>/ABSOLUTE/PATH/TO/raw</string></array>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/opt/homebrew/bin:/usr/bin:/bin</string></dict>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>StandardOutPath</key><string>/tmp/contentbank-inbox.log</string>
+  <key>StandardErrorPath</key><string>/tmp/contentbank-inbox.log</string>
+</dict>
+</plist>

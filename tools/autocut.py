@@ -4,9 +4,11 @@
 Usage:
   python3 tools/autocut.py transcribe CLIP.MOV
       -> edits/CLIP.txt  (numbered lines with timestamps, for picking takes)
-  python3 tools/autocut.py cut CLIP.MOV [--keep 1.2-8.4,10-15] [--gap 0.35] [--pad 0.08]
+  python3 tools/autocut.py cut CLIP.MOV [--keep 1.2-8.4,10-15] [--gap 0.20] [--pad 0.06]
       -> edits/CLIP_cut.mp4 (+ CLIP_cut.srt captions and CLIP_cut.words.json on the new timeline)
-  python3 tools/autocut.py frames FILE [--every 1]
+  python3 tools/autocut.py wordcut CLIP [--join 0.10] [--lead 0.04] [--tail 0.06] [--keep a-b,c-d]
+      -> keeps only where words are spoken (cuts breaths, clicks and dead air too); gaps up to --join stay
+  python3 tools/autocut.py frames FILE [--every 1 | --hook]   (--hook: 4 stills a second for the first 3 seconds)
       -> edits/frames/FILE/*.jpg stills, so Claude can see framing and what's in a clip
   python3 tools/autocut.py library
       -> lists broll/ with lengths, shape and tags (from the file names)
@@ -20,7 +22,11 @@ import json, os, re, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, 'edits')
-MODEL = os.path.expanduser('~/.whisper-models/ggml-base.en.bin')
+_MODELS = os.path.expanduser('~/.whisper-models')
+# Better word timings come from the bigger model: use small.en when it's installed (override with CB_MODEL=base.en etc).
+_pick = os.environ.get('CB_MODEL') or ('small.en' if os.path.exists(os.path.join(_MODELS, 'ggml-small.en.bin')) else 'base.en')
+MODEL = os.path.join(_MODELS, 'ggml-%s.bin' % _pick)
+MODEL_NAME = _pick
 BIN = '/opt/homebrew/bin'
 FILLERS = {'um', 'uh', 'umm', 'uhh', 'erm', 'ah', 'hmm'}
 
@@ -48,7 +54,9 @@ def words(clip):
     os.makedirs(OUT, exist_ok=True)
     name = os.path.splitext(os.path.basename(clip))[0]
     cache = os.path.join(OUT, name + '.words.json')
-    if os.path.exists(cache) and os.path.getmtime(cache) > os.path.getmtime(clip):
+    tag = cache + '.model'
+    same = os.path.exists(tag) and open(tag).read().strip() == MODEL_NAME
+    if same and os.path.exists(cache) and os.path.getmtime(cache) > os.path.getmtime(clip):
         return json.load(open(cache))
     tmp = tempfile.mkdtemp()
     wav = os.path.join(tmp, 'a.wav')
@@ -60,6 +68,7 @@ def words(clip):
     ws = [{'w': s['text'].strip(), 'a': s['offsets']['from'] / 1000, 'b': s['offsets']['to'] / 1000}
           for s in data['transcription'] if s['text'].strip()]
     json.dump(ws, open(cache, 'w'))
+    open(tag, 'w').write(MODEL_NAME)
     return ws
 
 
@@ -139,8 +148,57 @@ def write_srt(clip, segs, path, per_line=4):
                     f"{' '.join(x[2] for x in g)}\n\n")
 
 
-def cut(clip, keep, gap, pad):
-    segs = keep_segments(clip, keep, gap, pad)
+def pcm(clip):
+    """Mono 16 kHz audio as a list of ints, for a quick loudness check."""
+    import array
+    r = subprocess.run([BIN + '/ffmpeg', '-v', 'error', '-i', clip, '-map', '0:' + audio_stream(clip), '-vn', '-ac', '1',
+                        '-ar', '16000', '-f', 's16le', '-'], capture_output=True)
+    a = array.array('h'); a.frombytes(r.stdout[:len(r.stdout) // 2 * 2]); return a
+
+
+def boundary_check(clip, segs):
+    """How many cut points land in the middle of loud sound (a clipped word) instead of in quiet?"""
+    a = pcm(clip)
+    def rms(t, half=0.015):
+        i, j = max(0, int((t - half) * 16000)), min(len(a), int((t + half) * 16000))
+        chunk = a[i:j]
+        return (sum(x * x for x in chunk) / max(1, len(chunk))) ** 0.5
+    speech = sorted(rms((w['a'] + w['b']) / 2, 0.05) for w in words(clip))
+    ref = speech[len(speech) // 2] if speech else 1
+    edges = [t for sg in segs for t in sg]
+    loud = sum(1 for t in edges if rms(t) > 0.35 * ref)
+    return loud, len(edges)
+
+
+def word_segments(clip, keep, join, lead, tail):
+    """Keep only where words are spoken: each word's span plus a little lead and tail. Anything between words
+    (breaths, clicks, dead air, ums) goes. Gaps of `join` seconds or less are kept so the speech stays natural."""
+    ws = [w for w in words(clip) if re.sub(r'\W', '', w['w'].lower()) not in FILLERS
+          and not re.fullmatch(r'\[.*\]|\(.*\)|\*.*\*', w['w'])]
+    raw = []
+    for i, w in enumerate(ws):
+        a, b = w['a'] - lead, w['b'] + tail
+        if i > 0: a = max(a, (ws[i - 1]['b'] + w['a']) / 2)       # never reach into the previous word
+        if i + 1 < len(ws): b = min(b, (w['b'] + ws[i + 1]['a']) / 2)
+        raw.append([max(0.0, a), b])
+    merged = []
+    for a, b in raw:
+        if merged and a - merged[-1][1] <= join:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    ranges = keep or [(0, duration(clip))]
+    out = []
+    for a, b in merged:
+        for ka, kb in ranges:
+            x, y = max(a, ka), min(b, kb)
+            if y - x > 0.12:
+                out.append((round(x, 3), round(y, 3)))
+    return out
+
+
+def cut(clip, keep, gap, pad, segs=None):
+    segs = segs or keep_segments(clip, keep, gap, pad)
     if not segs:
         sys.exit('Nothing left to keep.')
     sel = '+'.join(f'between(t,{a},{b})' for a, b in segs)
@@ -155,6 +213,8 @@ def cut(clip, keep, gap, pad):
     write_srt(clip, segs, out[:-4] + '.srt')
     before, after = duration(clip), duration(out)
     print(f'{len(segs)} pieces kept, {before:.1f}s -> {after:.1f}s')
+    loud, total = boundary_check(clip, segs)
+    print(f'Cut points in loud sound (possible clipped words): {loud} of {total}')
     print('Saved', out)
 
 
@@ -175,14 +235,15 @@ def probe(path):
     return w, h, dur
 
 
-def frames(path, every):
+def frames(path, every, limit=None):
     name = os.path.splitext(os.path.basename(path))[0]
     folder = os.path.join(OUT, 'frames', name)
     os.makedirs(folder, exist_ok=True)
     if path.lower().endswith(IMAGE_EXT):
         run([BIN + '/ffmpeg', '-v', 'error', '-y', '-i', path, '-vf', 'scale=540:-2', os.path.join(folder, '001.jpg')])
     else:
-        run([BIN + '/ffmpeg', '-v', 'error', '-y', '-i', path, '-vf', f'fps=1/{every},scale=540:-2',
+        lim = ['-t', str(limit)] if limit else []
+        run([BIN + '/ffmpeg', '-v', 'error', '-y', '-i', path] + lim + ['-vf', f'fps=1/{every},scale=540:-2',
              '-q:v', '4', os.path.join(folder, '%03d.jpg')])
     shots = sorted(os.listdir(folder))
     for i, f in enumerate(shots):
@@ -251,7 +312,7 @@ if __name__ == '__main__':
     args = sys.argv[1:]
     if args[:1] == ['library']:
         library(); sys.exit()
-    if len(args) < 2 or args[0] not in ('transcribe', 'cut', 'frames', 'broll'):
+    if len(args) < 2 or args[0] not in ('transcribe', 'cut', 'wordcut', 'frames', 'broll'):
         sys.exit(__doc__)
     cmd, clip = args[0], os.path.abspath(os.path.expanduser(args[1]))
     if cmd == 'broll':
@@ -259,10 +320,16 @@ if __name__ == '__main__':
             sys.exit(__doc__)
         broll(clip, os.path.abspath(os.path.expanduser(args[2]))); sys.exit()
     opt = dict(zip(args[2::2], args[3::2]))
+    if cmd == 'wordcut':
+        keep = [tuple(float(x) for x in r.split('-')) for r in opt['--keep'].split(',')] if '--keep' in opt else None
+        segs = word_segments(clip, keep, float(opt.get('--join', 0.10)), float(opt.get('--lead', 0.04)), float(opt.get('--tail', 0.06)))
+        cut(clip, keep, 0, 0, segs); sys.exit()
     if cmd == 'frames':
+        if '--hook' in args:   # the first 3 seconds, four stills a second: where scrolls are won or lost
+            frames(clip, 0.25, 3); sys.exit()
         frames(clip, float(opt.get('--every', 1))); sys.exit()
     keep = [tuple(float(x) for x in r.split('-')) for r in opt['--keep'].split(',')] if '--keep' in opt else None
     if cmd == 'transcribe':
         transcribe(clip)
     else:
-        cut(clip, keep, float(opt.get('--gap', 0.35)), float(opt.get('--pad', 0.08)))
+        cut(clip, keep, float(opt.get('--gap', 0.20)), float(opt.get('--pad', 0.06)))
