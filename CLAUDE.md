@@ -15,7 +15,7 @@ Personal context (goals, current numbers, dates) lives in `CLAUDE.local.md`, whi
 
 ## Skills (local, in .claude/skills)
 `/script` (idea → hooks, looped script, shots, caption), `/cut` (clips → finished video: b-roll, captions, text, audio),
-`/insights` (screenshots → diagnosis, logged in `insights.local.md`), `/week` (Sunday plan). Use them for those jobs.
+`/insights` (screenshots → diagnosis, logged in `insights.local.md`), `/week` (Sunday plan), `/sort` (camera-roll dump → tagged library). Use them for those jobs.
 
 ## Content Bank layout
 When adding or updating an idea: a short title agreed with the user goes in the idea box, the script (with delivery, on-screen text, caption and checks) goes in the Script section, and the shot plan goes in the B-roll section. Edit it only through the page's own form in Claude in Chrome, never Supabase directly.
@@ -61,6 +61,10 @@ move them without asking. A file already in `broll/` with a vague name: suggest 
     python3 tools/library.py scan                     # new/untagged files + previews to look at
     python3 tools/library.py tag FILE "what it shows" --tags a,b --name what-it-shows
     python3 tools/library.py search swim --to 2018-12-31   # find b-roll by meaning
+
+Big camera-roll dumps: `/sort`. `tools/triage.py run` first (free, on this Mac: duplicates, near-copies, screenshots,
+blurry, dark, tiny, receipts, accidental videos -> `broll/rejects/<reason>/`, never deleted), then `triage.py grids`
+and `library.py tagmany` to tag keepers 30 at a time.
 
 ## Git
 Show what changed first, then ask once. One "yes" means commit and push together. Before asking, check nothing private is in the diff (the repo is public).
