@@ -16,6 +16,9 @@ broll/drop/ (or AirDrop / save from the phone into that folder). Videos and phot
   python3 tools/library.py search WORDS... [--videos | --photos] [--from 2019-01-01] [--to 2020-12-31]
       -> best matches by meaning (description, tags, people, moments, name), most relevant first, and for videos
          the matching moment as a ready b-roll plan line (so only that bit is used, e.g. just the rack)
+  python3 tools/library.py tagmany edits/tags.json
+      -> tag a whole batch at once (after `tools/triage.py grids`): see tagmany() for the format;
+         {"n": 7, "private": "why"} sets a file aside in broll/rejects/private/ instead
   python3 tools/library.py list
       -> the whole library, newest first
 """
@@ -59,7 +62,8 @@ def save(idx):
 
 
 def media_files():
-    for folder, _, files in os.walk(BROLL):
+    for folder, dirs, files in os.walk(BROLL):
+        dirs[:] = [d for d in dirs if os.path.join(folder, d) != os.path.join(BROLL, 'rejects')]
         for f in sorted(files):
             if f.lower().endswith(PHOTO + VIDEO) and not f.startswith('.'):
                 yield os.path.join(folder, f)
@@ -198,6 +202,37 @@ def tag(args):
     print(f'Tagged broll/{rel}')
 
 
+def tagmany(spec):
+    """Tag a whole batch from a JSON list, e.g. after looking at a triage grid:
+    [{"n": 3, "desc": "...", "tags": ["gym"], "people": [], "moments": "0-2 setup; 2-6 the rep", "name": "squat-pr"},
+     {"n": 7, "private": "bank details"},   # -> broll/rejects/private/ for him to check, never tagged or used
+     {"file": "broll/drop/IMG_1.MOV", ...}]"""
+    keyf = os.path.join(ROOT, 'edits', 'frames', 'library', 'grids.json')
+    key = json.load(open(keyf)) if os.path.exists(keyf) else {}
+    done = private = 0
+    for e in json.load(open(spec)):
+        f = e.get('file') or key.get(str(e.get('n')))
+        if not f:
+            print('Skipped (no file for):', e); continue
+        path = os.path.join(ROOT, f) if not os.path.isabs(f) else f
+        if not os.path.exists(path):
+            print('Skipped (missing):', f); continue
+        if e.get('private'):
+            dest = os.path.join(BROLL, 'rejects', 'private')
+            os.makedirs(dest, exist_ok=True)
+            shutil.move(path, os.path.join(dest, os.path.basename(path)))
+            private += 1; continue
+        args = [path, e['desc'], '--tags', ','.join(e.get('tags', []))]
+        if e.get('people'):
+            args += ['--people', ','.join(e['people'])]
+        if e.get('moments'):
+            args += ['--moments', e['moments']]
+        if e.get('name'):
+            args += ['--name', e['name']]
+        tag(args); done += 1
+    print(f'{done} tagged' + (f', {private} set aside as private (broll/rejects/private/)' if private else ''))
+
+
 def _secs(x):
     x = x.strip()
     if ':' in x:
@@ -295,6 +330,8 @@ if __name__ == '__main__':
         scan()
     elif a[:1] == ['tag'] and len(a) >= 3:
         tag(a[1:])
+    elif a[:1] == ['tagmany'] and len(a) == 2:
+        tagmany(a[1])
     elif a[:1] == ['search']:
         search(a[1:])
     elif a[:1] == ['list']:
