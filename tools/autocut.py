@@ -15,8 +15,12 @@ Usage:
   python3 tools/autocut.py broll edits/CLIP_cut.mp4 PLAN.txt
       -> edits/CLIP_cut_broll.mp4, b-roll laid over the cut (lines: start length file [from])
 
+  python3 tools/autocut.py finish | check | learn ...
+      -> the finished video, the rule checks and learning from his CapCut edits: see tools/finish.py
+
 --keep limits the cut to those time ranges (seconds), e.g. to drop a fluffed take.
-Needs ffmpeg and whisper-cli (Homebrew) and a model in ~/.whisper-models.
+Needs ffmpeg and whisper-cli (Homebrew) and a model in ~/.whisper-models. finish also needs Pillow and
+OpenCV (python3 -m pip install --user pillow "opencv-python-headless<5"), because this ffmpeg can't draw text.
 """
 import json, os, re, subprocess, sys, tempfile
 
@@ -296,7 +300,12 @@ def broll(video, plan_path):
         else:
             cmd += ['-ss', str(frm), '-t', str(length), '-i', f]
         w, h, _ = probe(f)
-        chain.append(fill_9x16(f'{k}:v', f'f{k}', w > h))
+        if f.lower().endswith(IMAGE_EXT) and h >= w:
+            # Stills (photos, AI visuals) drift slowly sideways so the frame never sits dead.
+            chain.append(f"[{k}:v]scale=1166:2074:force_original_aspect_ratio=increase,crop=1166:2074,"
+                         f"crop=1080:1920:x='(iw-ow)*t/{length}':y='(ih-oh)/2',setsar=1[f{k}]")
+        else:
+            chain.append(fill_9x16(f'{k}:v', f'f{k}', w > h))
         chain.append(f'[f{k}]fps=30,setpts=PTS-STARTPTS+{start}/TB[s{k}]')
         chain.append(f"[{prev}][s{k}]overlay=eof_action=pass:enable='between(t,{start},{start + length})'[v{k}]")
         prev = f'v{k}'
@@ -312,9 +321,13 @@ if __name__ == '__main__':
     args = sys.argv[1:]
     if args[:1] == ['library']:
         library(); sys.exit()
-    if len(args) < 2 or args[0] not in ('transcribe', 'cut', 'wordcut', 'frames', 'broll'):
+    if len(args) < 2 or args[0] not in ('transcribe', 'cut', 'wordcut', 'frames', 'broll', 'finish', 'check', 'learn'):
         sys.exit(__doc__)
     cmd, clip = args[0], os.path.abspath(os.path.expanduser(args[1]))
+    if cmd in ('finish', 'check', 'learn'):
+        import finish as fin
+        rest = [os.path.abspath(os.path.expanduser(a)) for a in args[2:]]
+        getattr(fin, cmd)(clip, *rest); sys.exit()
     if cmd == 'broll':
         if len(args) < 3:
             sys.exit(__doc__)
