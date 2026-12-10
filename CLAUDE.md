@@ -52,6 +52,11 @@ B-roll plan format (`edits/PLAN.txt`), one line per shot, times in seconds on th
     2.10   1.5     broll/180-rack.mov    0.4
     6.00   2.0     broll/ankle-bruise.jpg
 
+## Content Inbox (where he drops things)
+`~/Desktop/Content Inbox` (really iCloud Drive/Content Inbox, so he can save straight from his phone: Photos > Share >
+Save to Files). Folders: `1 Edit these` -> raw/, `2 B-roll` -> broll/drop/, `3 Reference videos` -> raw/research/.
+`python3 tools/collect.py` moves everything in; `/cut`, `/sort` and `/inbox` run it first.
+
 ## B-roll library
 Files in `broll/` are named by what they show, with words split by dashes: `180-rack.mov`, `ankle-bruise.jpg`,
 `run-away-road.mov`, `hyrox-sled.mov`. Each one is also described and tagged in `broll/INDEX.json` (via `tools/library.py`),

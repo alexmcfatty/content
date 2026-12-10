@@ -37,6 +37,7 @@ H8. Write 3 hook text options for each video with a pick and the reason; he choo
 
 ## Graphics and AI visuals
 G0. B-roll only when it shows what he's saying in that moment (2026-12-10, his words: "I'd rather you show me talking than force a b-roll clip"). Picked by `tools/autobroll.py` from the words spoken during each shot, matched to the library by meaning; if nothing actually fits, it stays on his face. Never a loosely related or random filler shot.
+G0a. Never use a clip twice (2026-12-10, both styles: aiden and tahlia). In one video, every b-roll shot, card, split and box uses a different clip. A clip comes back only when it's absolutely necessary: nothing else in the library shows that line AND it's a different moment of the clip (e.g. the unrack, then the rack). Clips from his last 3 videos are used only when nothing fresher fits (`autobroll.py` tracks this in `broll/usage.json`). Every reuse is flagged on the review sheet.
 G1. A graphic lands exactly when the thing is said (within 0.2s of the word) and shows the same thing, never a different point.
 G2. Progress bars for anything with a start and a target (pace, weight, days to race). Real numbers only.
 G3. Tick for a yes/done/pass, cross for a no/fail/myth, arrow to point at him or something in frame. One graphic on screen at a time.

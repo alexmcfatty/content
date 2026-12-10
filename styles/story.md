@@ -44,7 +44,10 @@ Use it for storytimes and life montages.
        quote   66.4 71.0 the best month of my life         # the line that sums it up, captions hidden under it
        pushin  45.0 49.0 0.06                              # the low point: hold his face, slow push-in
 
-5. End on a callback to the opening line or shot.
+5. End on a callback to the opening line or shot (the one place a repeat is the point).
+
+Never the same clip twice otherwise (rule G0a): a clip comes back only when nothing else fits and it's a
+different moment, and `autobroll.py` flags it.
 
 Hard cuts only, no sound effects; 1.1x like every video. Honesty rules still apply: a lift shown as proof stays
 one unbroken rep (13a), and every number and date on screen is real.

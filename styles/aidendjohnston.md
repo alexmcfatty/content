@@ -58,4 +58,7 @@ Material for receipts, in order: his b-roll library (real clips and photos) → 
 results, messages with names hidden) → logos of things he names → data panels for numbers. Never invent a number,
 a source or a "room of 100" statistic: rule 15 applies.
 
+Never the same clip twice in a video (rule G0a): every card, split and cutaway uses a different clip unless it's
+absolutely necessary and a different moment.
+
 Not copied: memes, emoji animations, other people's clips.

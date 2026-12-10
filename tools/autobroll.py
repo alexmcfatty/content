@@ -157,7 +157,13 @@ def main(video, args):
         m = re.match(r'^\s+([\d.]+)\s+([\d.]+)\s+(b-roll|FACE)', line)
         if m:
             slots.append((float(m.group(1)), float(m.group(2)), m.group(3), sent_text, 'FLASH' in line))
-    plan, why, recent = ['start  length  file  from'], [], []
+    # His rule (2026-12-10): never use a clip twice unless it's absolutely necessary. In a video, a used clip is
+    # only allowed again when nothing unused fits AND it's a different moment. Clips from his last 3 videos rank lower.
+    usage_path = os.path.join(ac.ROOT, 'broll', 'usage.json')
+    usage = json.load(open(usage_path)) if os.path.exists(usage_path) else {}
+    recent_videos = [v for v in usage.get('_order', []) if v != name][-3:]
+    used_lately = {c for v in recent_videos for c in usage.get(v, [])}
+    plan, why, used = ['start  length  file  from'], [], {}             # clip -> moments already used
     face = 0
     for t, ln, kind, sent, flash in slots:
         said = ' '.join(w['w'] for w in ws if t - 0.25 <= w['a'] < t + ln)
@@ -165,28 +171,38 @@ def main(video, args):
             why.append(f'{t:6.2f} {ln:4.1f}  FACE (beat)          "{said}"'); face += 1; continue
         slot_kw = keywords(said)
         ctx_kw = [k for k in keywords(sent) if k not in slot_kw]
-        ranked = []
+        fresh, reuse = [], []
         for rel, e in pool.items():
             sc, hit, mom = score(rel, e, slot_kw, ctx_kw, pool)
-            if rel in recent[-2:] and not flash:
-                continue                                         # never the same clip twice in a row
-            if rel in recent[-6:]:
-                sc *= 0.6                                        # and rarely within a few shots
-            ranked.append((sc, rel, hit, mom))
-        ranked.sort(key=lambda r: -r[0])
-        if not ranked:
+            if sc < minimum:
+                continue
+            if rel in used_lately:
+                sc *= 0.6                                            # used in one of his last 3 videos
+            if rel in used:
+                start = mom['a'] if mom else 0.0
+                if any(abs(start - u) < 1.0 for u in used[rel]):
+                    continue                                         # never the same moment twice
+                reuse.append((sc, rel, hit, mom))
+            else:
+                fresh.append((sc, rel, hit, mom))
+        fresh.sort(key=lambda r: -r[0]); reuse.sort(key=lambda r: -r[0])
+        pick = fresh[0] if fresh else (reuse[0] if reuse and reuse[0][0] >= minimum * 1.6 else None)
+        if not pick:
             why.append(f'{t:6.2f} {ln:4.1f}  FACE (nothing fits)   "{said}"'); face += 1; continue
-        sc, rel, hit, mom = ranked[0]
-        if sc < minimum:
-            why.append(f'{t:6.2f} {ln:4.1f}  FACE (nothing fits)   "{said}"'); face += 1; continue
+        sc, rel, hit, mom = pick
         e = idx[rel]
         frm = mom['a'] if mom else 0.0
         if e['kind'] == 'video' and frm + ln > e['seconds']:
             frm = max(0.0, e['seconds'] - ln - 0.05)
-        recent.append(rel)
+        again = rel in used
+        used.setdefault(rel, []).append(frm)
         plan.append(f'{t:.2f}  {ln:.2f}  broll/{rel}  {frm}')
         why.append(f'{t:6.2f} {ln:4.1f}  {rel[:40]:<40} score {sc:.1f} on [{", ".join(hit) or "context"}]'
-                   + (f' @ "{mom["what"]}"' if mom else '') + f'  "{said}"')
+                   + (f' @ "{mom["what"]}"' if mom else '') + (' (REUSED: nothing else fits, different moment)' if again else '')
+                   + f'  "{said}"')
+    usage[name] = sorted(used)
+    usage['_order'] = [v for v in usage.get('_order', []) if v != name] + [name]
+    json.dump(usage, open(usage_path, 'w'), indent=1)
     open(os.path.join(ac.OUT, name + '_PLAN.txt'), 'w').write('\n'.join(plan) + '\n')
     open(os.path.join(ac.OUT, name + '_broll_why.txt'), 'w').write('\n'.join(why) + '\n')
     print('\n'.join(why))
