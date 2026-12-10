@@ -191,6 +191,7 @@ def tag(args):
     idx = load()
     if old:
         idx.pop(old, None)
+    upright(path)
     w, h, dur = probe(path)
     rel = os.path.relpath(path, BROLL)
     split = lambda k: [x.strip().lower() for x in opts.get(k, '').split(',') if x.strip()]
@@ -217,11 +218,11 @@ def tagmany(spec):
         path = os.path.join(ROOT, f) if not os.path.isabs(f) else f
         if not os.path.exists(path):
             print('Skipped (missing):', f); continue
-        if e.get('private'):
-            dest = os.path.join(BROLL, 'rejects', 'private')
+        if e.get('private') or e.get('skip'):
+            dest = os.path.join(BROLL, 'rejects', 'private' if e.get('private') else 'not-content')
             os.makedirs(dest, exist_ok=True)
             shutil.move(path, os.path.join(dest, os.path.basename(path)))
-            private += 1; continue
+            private += 1 if e.get('private') else 0; skipped = locals().get('skipped', 0) + (0 if e.get('private') else 1); continue
         args = [path, e['desc'], '--tags', ','.join(e.get('tags', []))]
         if e.get('people'):
             args += ['--people', ','.join(e['people'])]
@@ -230,7 +231,21 @@ def tagmany(spec):
         if e.get('name'):
             args += ['--name', e['name']]
         tag(args); done += 1
-    print(f'{done} tagged' + (f', {private} set aside as private (broll/rejects/private/)' if private else ''))
+    sk = locals().get('skipped', 0)
+    print(f'{done} tagged' + (f', {private} private' if private else '') + (f', {sk} not content (broll/rejects/not-content/)' if sk else ''))
+
+
+def upright(path):
+    """Phones save portrait photos sideways with a 'rotate when shown' flag. Bake the rotation in, so every
+    tool (ffmpeg included) sees the photo the right way up."""
+    if not path.lower().endswith(('.jpg', '.jpeg', '.png')):
+        return
+    from PIL import Image, ImageOps
+    with Image.open(path) as im:
+        if im.getexif().get(274, 1) == 1:
+            return
+        fixed = ImageOps.exif_transpose(im)
+        fixed.save(path, quality=95, exif=fixed.getexif())
 
 
 def _secs(x):
@@ -246,9 +261,13 @@ def parse_moments(text):
     out = []
     for part in filter(None, (p.strip() for p in (text or '').split(';'))):
         m = re.match(r'^([\d:.]+)\s*-\s*([\d:.]+)\s+(.+)$', part)
-        if not m:
-            sys.exit(f'Moment "{part}" should look like "8-9.5 racks it" (seconds, or m:ss)')
-        out.append({'a': _secs(m.group(1)), 'b': _secs(m.group(2)), 'what': m.group(3).strip()})
+        one = re.match(r'^([\d:.]+)\s+(.+)$', part)
+        if m:
+            out.append({'a': _secs(m.group(1)), 'b': _secs(m.group(2)), 'what': m.group(3).strip()})
+        elif one:                                    # a single second: "11 100kg at 14" -> 11-12
+            out.append({'a': _secs(one.group(1)), 'b': _secs(one.group(1)) + 1, 'what': one.group(2).strip()})
+        else:
+            print(f'  (skipped moment "{part}": use "8-9.5 racks it")')
     return out
 
 

@@ -99,6 +99,7 @@ def measure(path, tmp):
         ratio = min(w, h) / max(1, max(w, h))
         # Screen recordings are the phone screen's shape (about 19.5:9). Camera video is 16:9 (ratio 0.56),
         # so videos saved from CapCut, WhatsApp etc. without camera info are NOT caught by this.
+        info['camera'] = camera
         info['screen'] = 'rpreplay' in name or 'screenrecording' in name.replace(' ', '') or \
             (not camera and 0.44 <= ratio <= 0.48)
         img = thumb(path, tmp, True, max(0.0, dur / 2))
@@ -131,6 +132,38 @@ def measure(path, tmp):
     small = cv2.resize(g, (9, 8), interpolation=cv2.INTER_AREA)
     info['dhash'] = int(''.join('1' if b else '0' for b in (small[:, 1:] > small[:, :-1]).flatten()), 2)
     return info
+
+
+SIGS = os.path.join(ROOT, 'edits', 'video_sigs.json')
+
+
+def video_sig(path, dur, n=6):
+    """Six tiny greyscale fingerprints spread through a video: the same footage matches even when
+    re-encoded, watermarked, given an end card or trimmed."""
+    import numpy as np
+    cache = json.load(open(SIGS)) if os.path.exists(SIGS) else {}
+    k = f'{os.path.abspath(path)}|{os.path.getsize(path)}'
+    if k in cache:
+        return cache[k]
+    out = []
+    for i in range(n):
+        r = subprocess.run([BIN + '/ffmpeg', '-v', 'error', '-ss', f'{dur * (i + 0.5) / n:.2f}', '-i', path,
+                            '-frames:v', '1', '-vf', 'scale=9:8,format=gray', '-f', 'rawvideo', '-'], capture_output=True).stdout
+        if len(r) == 72:
+            a = np.frombuffer(r, np.uint8).reshape(8, 9)
+            out.append(int(''.join('1' if b else '0' for b in (a[:, 1:] > a[:, :-1]).flatten()), 2))
+    cache[k] = out
+    os.makedirs(os.path.dirname(SIGS), exist_ok=True)
+    json.dump(cache, open(SIGS, 'w'))
+    return out
+
+
+def same_footage(a, da, b, db):
+    """Every fingerprint of the shorter clip is close to one in the longer clip, and lengths are comparable."""
+    if not a or not b or min(da, db) / max(da, db, 0.1) < 0.4:
+        return False
+    short, long_ = (a, b) if da <= db else (b, a)
+    return sum(min(bin(x ^ y).count('1') for y in long_) for x in short) / len(short) <= 5
 
 
 def library_hashes():
@@ -172,6 +205,14 @@ def run(dry=False):
         else:
             seen[it['hash']] = it['path']
 
+    # 1b. Live Photo motion clips: IMG_0746.MOV next to IMG_0746.JPG/HEIC is the 1.5-3s motion of a still,
+    #     not a video he filmed. The still stays; the motion clip goes aside (restorable).
+    stills = {os.path.splitext(os.path.basename(i['path']))[0].lower() for i in items if not i['video']}
+    for it in items:
+        stem = os.path.splitext(os.path.basename(it['path']))[0].lower()
+        if it['video'] and stem in stills and it['dur'] <= 4.0 and it['path'] not in reject:
+            out(it, 'live-photo-motion', f"motion part of the Live Photo {stem.upper()} ({it['dur']:.1f}s)")
+
     # 2. Junk.
     for it in items:
         if it['path'] in reject:
@@ -188,6 +229,39 @@ def run(dry=False):
             out(it, 'blurry', f"sharpness {it['sharp']:.0f}")
         elif not it['video'] and it['doc'] > 0.55:
             out(it, 'document', f"{it['doc']:.0%} white page with text")
+
+    # 2b. Videos that are the same footage (saved twice, re-downloaded from Instagram with a watermark or end
+    #     card, or trimmed), across any dates and against videos already in the library. Keep the camera original.
+    vids = [i for i in items if i['video'] and i['path'] not in reject and i['dur'] >= 1]
+    with ThreadPoolExecutor(8) as ex:
+        sigs = dict(zip([v['path'] for v in vids], ex.map(lambda v: video_sig(v['path'], v['dur']), vids)))
+    lib_vids = []
+    for folder, dirs, fs in os.walk(BROLL):
+        dirs[:] = [d for d in dirs if os.path.join(folder, d) not in (DROP, REJECTS)]
+        for f in fs:
+            if f.lower().endswith(VIDEO):
+                p = os.path.join(folder, f)
+                d = video_info(p)[2]
+                lib_vids.append((p, d, video_sig(p, d)))
+    for v in vids:
+        hit = next((lp for lp, ld, ls in lib_vids if same_footage(sigs[v['path']], v['dur'], ls, ld)), None)
+        if hit:
+            out(v, 'duplicate', f'same footage as broll/{os.path.relpath(hit, BROLL)} (already in library)')
+    vids = [v for v in vids if v['path'] not in reject]
+    seen_v = set()
+    for i, a in enumerate(vids):
+        if a['path'] in seen_v:
+            continue
+        group = [a] + [b for b in vids[i + 1:] if b['path'] not in seen_v and
+                       same_footage(sigs[a['path']], a['dur'], sigs[b['path']], b['dur'])]
+        if len(group) > 1:
+            seen_v.update(x['path'] for x in group)
+            best = max(group, key=lambda x: (x.get('camera', False), x['dur'], x['w'] * x['h']))
+            for x in group:
+                if x is not best:
+                    kind = 'duplicate' if abs(x['dur'] - best['dur']) < 0.4 else 'similar'
+                    out(x, kind, f"same footage as {os.path.basename(best['path'])} "
+                                 f"({x['dur']:.1f}s vs {best['dur']:.1f}s, kept the {'camera original' if best.get('camera') else 'longest'})")
 
     # 3. Near-duplicates: bursts and retakes within a few minutes that look the same. Keep the sharpest.
     left = sorted((i for i in items if i['path'] not in reject and i['dhash'] is not None), key=lambda i: i['date'])
@@ -237,7 +311,7 @@ def run(dry=False):
     shutil.rmtree(tmp, ignore_errors=True)
 
 
-def grids(per=30, cols=6):
+def grids(per=40, cols=8):
     from PIL import Image, ImageDraw, ImageFont
     files = sorted(os.path.join(d, f) for d, _, fs in os.walk(DROP) for f in fs
                    if f.lower().endswith(PHOTO + VIDEO) and not f.startswith('.'))
@@ -270,7 +344,8 @@ def grids(per=30, cols=6):
                 subprocess.run(['sips', '-Z', str(th), '-s', 'format', 'jpeg', path, '--out', out], capture_output=True)
             x, y = (k % cols) * tw, (k // cols) * th
             try:
-                im = Image.open(out).convert('RGB')
+                from PIL import ImageOps
+                im = ImageOps.exif_transpose(Image.open(out)).convert('RGB')   # honour the phone's rotate flag
                 im.thumbnail((tw - 6, th - 6))
                 sheet.paste(im, (x + (tw - im.width) // 2, y + (th - im.height) // 2))
             except Exception:

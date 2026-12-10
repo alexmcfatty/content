@@ -279,6 +279,30 @@ def fill_9x16(label_in, label_out, horizontal):
             f'[{label_out}bg][{label_out}fg]overlay=(W-w)/2:(H-h)/2,setsar=1[{label_out}]')
 
 
+def _broll_pass(video, shots, out, crf='18'):
+    cmd = [BIN + '/ffmpeg', '-v', 'error', '-y', '-i', video]
+    chain, prev = [], '0:v'
+    for k, (start, length, f, frm) in enumerate(shots, 1):
+        if f.lower().endswith(IMAGE_EXT):
+            cmd += ['-loop', '1', '-framerate', '30', '-t', str(length), '-i', f]
+        else:
+            cmd += ['-ss', str(frm), '-t', str(length), '-i', f]
+        w, h, _ = probe(f)
+        if f.lower().endswith(IMAGE_EXT):
+            # Stills (photos, AI visuals) fill the frame and drift slowly sideways so it never sits dead.
+            chain.append(f"[{k}:v]scale=1166:2074:force_original_aspect_ratio=increase,crop=1166:2074,"
+                         f"crop=1080:1920:x='(iw-ow)*t/{length}':y='(ih-oh)/2',setsar=1[f{k}]")
+        else:
+            chain.append(fill_9x16(f'{k}:v', f'f{k}', w > h))
+        chain.append(f'[f{k}]fps=30,setpts=PTS-STARTPTS+{start}/TB[s{k}]')
+        chain.append(f"[{prev}][s{k}]overlay=eof_action=pass:enable='between(t,{start},{start + length})'[v{k}]")
+        prev = f'v{k}'
+    cmd += ['-filter_complex', ';'.join(chain), '-map', f'[{prev}]', '-map', '0:a?',
+            '-c:v', 'libx264', '-preset', 'medium', '-crf', crf, '-pix_fmt', 'yuv420p',
+            '-c:a', 'copy', '-movflags', '+faststart', out]
+    run(cmd)
+
+
 def broll(video, plan_path):
     shots = []
     for line in open(plan_path):
@@ -292,28 +316,16 @@ def broll(video, plan_path):
         shots.append((float(p[0]), float(p[1]), f, float(p[3]) if len(p) > 3 else 0.0))
     if not shots:
         sys.exit('The plan has no shots.')
-    cmd = [BIN + '/ffmpeg', '-v', 'error', '-y', '-i', video]
-    chain, prev = [], '0:v'
-    for k, (start, length, f, frm) in enumerate(shots, 1):
-        if f.lower().endswith(IMAGE_EXT):
-            cmd += ['-loop', '1', '-framerate', '30', '-t', str(length), '-i', f]
-        else:
-            cmd += ['-ss', str(frm), '-t', str(length), '-i', f]
-        w, h, _ = probe(f)
-        if f.lower().endswith(IMAGE_EXT) and h >= w:
-            # Stills (photos, AI visuals) drift slowly sideways so the frame never sits dead.
-            chain.append(f"[{k}:v]scale=1166:2074:force_original_aspect_ratio=increase,crop=1166:2074,"
-                         f"crop=1080:1920:x='(iw-ow)*t/{length}':y='(ih-oh)/2',setsar=1[f{k}]")
-        else:
-            chain.append(fill_9x16(f'{k}:v', f'f{k}', w > h))
-        chain.append(f'[f{k}]fps=30,setpts=PTS-STARTPTS+{start}/TB[s{k}]')
-        chain.append(f"[{prev}][s{k}]overlay=eof_action=pass:enable='between(t,{start},{start + length})'[v{k}]")
-        prev = f'v{k}'
     out = video[:-4] + '_broll.mp4'
-    cmd += ['-filter_complex', ';'.join(chain), '-map', f'[{prev}]', '-map', '0:a?',
-            '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p',
-            '-c:a', 'copy', '-movflags', '+faststart', out]
-    run(cmd)
+    # ffmpeg stalls with too many inputs in one pass, so lay the shots down 20 at a time.
+    batches = [shots[i:i + 20] for i in range(0, len(shots), 20)]
+    src = video
+    for bi, batch in enumerate(batches):
+        dest = out if bi == len(batches) - 1 else out[:-4] + f'_part{bi}.mp4'
+        _broll_pass(src, batch, dest, crf='18' if dest == out else '14')
+        if src != video:
+            os.remove(src)
+        src = dest
     print(f'{len(shots)} b-roll shots laid over. Saved {out}')
 
 
