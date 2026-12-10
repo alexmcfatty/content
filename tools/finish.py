@@ -893,9 +893,10 @@ def read_plan(path):
                 sys.exit('Missing box file: ' + p[2])
             plan['box'].append((float(p[0]), float(p[1]), f, float(p[3]) if len(p) > 3 else 0.0))
         elif kind == 'preset':
-            if p[0] not in ('aiden', 'story', 'none'):
-                sys.exit('Unknown preset: ' + p[0] + ' (presets: aiden, story, none)')
-            plan['preset'] = None if p[0] == 'none' else p[0]
+            name_ = {'tahlia': 'story'}.get(p[0], p[0])        # styles answer to the creator's name too
+            if name_ not in ('aiden', 'story', 'none'):
+                sys.exit('Unknown preset: ' + p[0] + ' (presets: aiden, tahlia/story, none)')
+            plan['preset'] = None if name_ == 'none' else name_
         elif kind in ('hookbox', 'note'):
             plan[kind].append((float(p[0]), float(p[1]), ' '.join(p[2:])))
         elif kind == 'panel':                     # panel S E $700,000 | a year | top 1%@40.7 | IRS, tax year 2023

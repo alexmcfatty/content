@@ -1,4 +1,4 @@
-# Style: b-roll storytelling (`preset story` in the finish plan)
+# Style: b-roll storytelling, "tahlia" (`preset story` or `preset tahlia` in the finish plan)
 
 Studied 2026-12-10 from two storytelling reels by one creator (tahlia.kennedy: 66s and 53s, screen recordings in
 `raw/research/`), measured shot by shot with word timings. Copy the editing style, not her content or people.
