@@ -19,6 +19,11 @@ Finish plan (edits/CLIP_FINISH.txt), one line each, times in seconds on the cut'
     box     8.0  11.0 broll/gen/watch.png [from]              # PiP box in the top third (stills drift slowly)
     bar     12   16   0.62 5:30/km -> 5:00/km                 # progress bar filling to 62%, label above
     tick    17   19   [x y]                                   # tick / cross / arrow pop-in, placed off his face
+  The aiden preset (styles/aidendjohnston.md):
+    preset  aiden                                             # ALL CAPS heavy captions, 3 words, one line
+    hookbox 0    3.5  Why running and benching DON'T mix          # white box, black text, pinned at the top
+    card    1.0  3.2  broll/clip.mp4 left 8                   # rounded receipt card (left/right/center, [from])
+    note    10.8 15.5 Bench 100kg x 10                        # white number notes that stack line by line
   Full-screen cards (the frame behind blurs and darkens; parts split with |):
     stat    7.6  10   100KG | bench x 10                      # huge number that counts up, label under it
     vs      2.4  5    Light and quick | Big and heavy         # two panels slide in, VS badge
@@ -74,29 +79,301 @@ def block_h(text, size):
     return int(size * 1.18) * max(1, len(wrap(text, size)))
 
 
-def text_png(text, path, size, cy):
-    """Plain white bold text with a thin black edge, centred in the safe area, on a transparent 1080x1920."""
+def _heavy(size):
+    from PIL import ImageFont
+    try:
+        f = ImageFont.truetype('/System/Library/Fonts/SFNS.ttf', size)
+        f.set_variation_by_name('Heavy')
+        return f
+    except Exception:
+        return _font(size)
+
+
+def text_png(text, path, size, cy, caps=False):
+    """White bold text with a black edge, centred in the safe area, on a transparent 1080x1920.
+    caps=True: ALL CAPS in a heavier font with a thicker outline (the aiden preset's captions)."""
     from PIL import Image, ImageDraw
-    lines, lh = wrap(text, size), int(size * 1.18)
+    if caps:
+        text = text.upper()
+        while size > 50 and _heavy(size).getlength(text) > SAFE_R - SAFE_L:
+            size -= 4
+    lines, lh = ([text] if caps else wrap(text, size)), int(size * 1.18)
     img = Image.new('RGBA', (W, H), (0, 0, 0, 0))
-    d, f = ImageDraw.Draw(img), _font(size)
+    d, f = ImageDraw.Draw(img), (_heavy(size) if caps else _font(size))
     top = cy - lh * len(lines) // 2
     for i, l in enumerate(lines):
         d.text((SAFE_X, top + i * lh), l, font=f, fill='white', anchor='ma',
-               stroke_width=max(3, size // 16), stroke_fill='black')
+               stroke_width=max(4, size // 10) if caps else max(3, size // 16), stroke_fill='black')
     img.save(path)
 
 
-def caption_groups(ws, per=4, gap=0.6):
-    """Short caption lines (~4 words), breaking at sentence ends and pauses."""
+def story_captions(ws, min_show=0.26):
+    """One word at a time, but a word never flashes: a short little word joins the next one ('to be', 'I was'),
+    and every caption stays up at least `min_show` seconds (before the 1.1x)."""
+    words = [w for w in ws if not re.fullmatch(r'\[.*\]|\(.*\)|\*.*\*', w['w'])]
+    out, i = [], 0
+    while i < len(words):
+        a, text, j = words[i]['a'], words[i]['w'], i
+        bare = re.sub(r'\W', '', text).lower()
+        if j + 1 < len(words) and (bare in LITTLE or len(bare) <= 2) and words[j + 1]['a'] - a < min_show + 0.1:
+            j += 1
+            text += ' ' + words[j]['w']
+        nxt = words[j + 1]['a'] if j + 1 < len(words) else words[j]['b'] + 0.3
+        out.append((round(a, 3), round(max(nxt, a + min_show), 3), re.sub(r'[,.;:]+$', '', text)))
+        i = j + 1
+    for k in range(len(out) - 1):                                   # no overlaps after stretching short ones
+        if out[k][1] > out[k + 1][0]:
+            out[k] = (out[k][0], out[k + 1][0], out[k][2])
+    merged = []
+    for a, b, text in out:                                          # anything still too brief joins the next word
+        if merged and merged[-1][1] - merged[-1][0] < 0.15 and len(merged[-1][2].split()) < 3:
+            pa, pb, pt = merged.pop()
+            a, text = pa, pt + ' ' + text
+        merged.append((a, b, text))
+    return merged
+
+
+KEY_WORDS = {'worst', 'best', 'hate', 'hated', 'hating', 'love', 'loved', 'never', 'always', 'everything', 'nothing',
+             'torture', 'snapped', 'panicking', 'proud', 'scared', 'quit', 'alone', 'first', 'last', 'huge', 'absolutely'}
+
+
+def emphasis(video, ws, extra=()):
+    """Which words to make big: numbers, his strong words, and words he hits noticeably harder than the words
+    around them (loudness). Never two within 1.5s."""
+    import numpy as np
+    raw = subprocess.run([FFMPEG, '-v', 'error', '-i', video, '-vn', '-ac', '1', '-ar', '16000', '-f', 's16le', '-'],
+                         capture_output=True).stdout
+    au = np.frombuffer(raw[:len(raw) // 2 * 2], np.int16).astype(np.float32)
+    lv = []
+    for w in ws:
+        seg = au[int(w['a'] * 16000):int(max(w['b'], w['a'] + 0.05) * 16000)]
+        lv.append(20 * np.log10(np.sqrt(np.mean(seg ** 2)) + 1e-6) if len(seg) else 0)
+    picks, last = [], -9
+    for i, w in enumerate(ws):
+        bare = re.sub(r'[^\w]', '', w['w']).lower()
+        if not bare or bare in LITTLE:
+            continue
+        near = [lv[j] for j in range(len(ws)) if j != i and abs(ws[j]['a'] - w['a']) < 2.5]
+        z = (lv[i] - np.mean(near)) / (np.std(near) + 1e-6) if len(near) > 3 else 0
+        strong = bare.isdigit() or bare in KEY_WORDS or bare in extra or (z > 1.4 and len(bare) > 3)
+        if strong and w['a'] - last > 1.5:
+            picks.append(w['a']); last = w['a']
+    return picks
+
+
+def story_text_png(text, path, size, cy, angle=0, quote=False, cx=SAFE_X, heavy=False):
+    """Her caption look: lowercase as spoken, white semibold with a soft shadow, no heavy outline."""
+    from PIL import Image, ImageDraw, ImageFilter
+    f = _sfw(size, 'Heavy' if heavy else 'Semibold')
+    img = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    lines = wrap(text, size) if quote else [text]
+    lh = int(size * 1.2)
+    top = cy - lh * len(lines) // 2
+    sh = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    ds, d = ImageDraw.Draw(sh), ImageDraw.Draw(img)
+    for i, l in enumerate(lines):
+        ds.text((cx + 2, top + i * lh + 3), l, font=f, fill=(0, 0, 0, 170), anchor='ma')
+        d.text((cx, top + i * lh), l, font=f, fill='white', anchor='ma', stroke_width=1, stroke_fill=(0, 0, 0, 120))
+    img = Image.alpha_composite(sh.filter(ImageFilter.GaussianBlur(4)), img)
+    if angle:
+        img = img.rotate(angle, center=(cx, cy), resample=Image.BICUBIC)
+    img.save(path)
+
+
+def build_png(parts, path, size=78, cy=H // 2):
+    """Stacked lines that build up as they're said; a line wrapped in *stars* is the big emphasis line."""
+    from PIL import Image, ImageDraw, ImageFilter
+    img = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    sh = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    d, ds = ImageDraw.Draw(img), ImageDraw.Draw(sh)
+    rows = [(p_.strip('*'), int(size * 1.5) if p_.startswith('*') else size) for p_ in parts]
+    y = cy - sum(int(sz * 1.12) for _, sz in rows) // 2
+    for text, sz in rows:
+        f = _sfw(sz, 'Bold')
+        ds.text((W // 2 + 2, y + 3), text, font=f, fill=(0, 0, 0, 170), anchor='ma')
+        d.text((W // 2, y), text, font=f, fill='white', anchor='ma')
+        y += int(sz * 1.12)
+    Image.alpha_composite(sh.filter(ImageFilter.GaussianBlur(4)), img).save(path)
+
+
+def label_png(text, path, fx, fy):
+    """A tilted name label up and to the left of a face, with a short arrow pointing at it ('LULU', 'Lu x2')."""
+    from PIL import Image, ImageDraw
+    f = _sfw(66, 'Heavy')
+    tw = f.getlength(text)
+    lx, ly = max(80 + tw / 2, min(W - 200 - tw / 2, fx - 170)), max(170, fy - 330)
+    img = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    lab = Image.new('RGBA', (int(tw + 60), 110), (0, 0, 0, 0))
+    ImageDraw.Draw(lab).text((30, 15), text, font=f, fill='white', stroke_width=3, stroke_fill=(0, 0, 0, 200))
+    lab = lab.rotate(-22, expand=True, resample=Image.BICUBIC)
+    img.alpha_composite(lab, (int(lx - lab.width / 2), int(ly - lab.height / 2)))
+    d = ImageDraw.Draw(img)
+    x0, y0, x1, y1 = lx + tw * 0.25, ly + 55, fx - 40, fy - 150
+    d.line([(x0, y0), (x1, y1)], fill='white', width=7)
+    import math
+    ang = math.atan2(y1 - y0, x1 - x0)
+    for side in (2.6, -2.6):
+        d.line([(x1, y1), (x1 - 34 * math.cos(ang + side * 0.25 - math.copysign(0, side)), y1 - 34 * math.sin(ang + side * 0.25))],
+               fill='white', width=7)
+    img.save(path)
+
+
+def stamp_png(text, path):
+    """A time/place stamp top-left: small white text on a dark translucent pill ('Feb 2025 · day one')."""
+    from PIL import Image, ImageDraw
+    f = _sfw(40, 'Semibold')
+    tw = f.getlength(text)
+    img = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((70, 150, 70 + tw + 48, 220), 35, fill=(0, 0, 0, 150))
+    d.text((94, 162), text, font=f, fill='white')
+    img.save(path)
+
+
+def label_box_png(text, path, top, size=50, max_w=780, cx=SAFE_X, weight='Semibold', radius=16):
+    """A white rounded box with black text (his hook box and the stacking number notes). Returns its height."""
+    from PIL import Image, ImageDraw, ImageFont
+    try:
+        f = ImageFont.truetype('/System/Library/Fonts/SFNS.ttf', size)
+        f.set_variation_by_name(weight)
+    except Exception:
+        f = _font(size)
+    words, lines, cur = text.split(), [], ''
+    for w_ in words:
+        t = (cur + ' ' + w_).strip()
+        if cur and f.getlength(t) > max_w - 60:
+            lines.append(cur); cur = w_
+        else:
+            cur = t
+    lines += [cur] if cur else []
+    lh = int(size * 1.25)
+    bw = int(max(f.getlength(l) for l in lines) + 56)
+    bh = lh * len(lines) + 30
+    img = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    x0 = int(cx - bw / 2)
+    d.rounded_rectangle((x0 + 3, top + 5, x0 + bw + 3, top + bh + 5), radius, fill=(0, 0, 0, 70))   # soft shadow
+    d.rounded_rectangle((x0, top, x0 + bw, top + bh), radius, fill=(255, 255, 255, 255))
+    for i, l in enumerate(lines):
+        d.text((cx, top + 15 + i * lh), l, font=f, fill=(15, 15, 15), anchor='ma')
+    img.save(path)
+    return bh
+
+
+PANEL_TOP, PANEL_H = 120, 600
+DEFAULT_PRESET = 'aiden'   # his default look since 2026-12-10; `preset none` in a plan for the older look
+SPEED = 1.1          # every video plays 1.1x (his rule, 2026-12-10); voice sped up without changing pitch
+
+
+def _sfw(size, weight):
+    from PIL import ImageFont
+    try:
+        f = ImageFont.truetype('/System/Library/Fonts/SFNS.ttf', size)
+        f.set_variation_by_name(weight)
+        return f
+    except Exception:
+        return _font(size)
+
+
+def data_panel_png(path, big, small='', badge='', source=''):
+    """His data panel: full-width white block over the top of the frame, a huge number, a small grey unit,
+    an optional black badge ('top 1%') and a tiny grey source line."""
+    from PIL import Image, ImageDraw
+    img = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rectangle((0, PANEL_TOP, W, PANEL_TOP + PANEL_H), fill='white')
+    fb = _sfw(150, 'Bold')
+    while fb.getlength(big) > W - 120 and fb.size > 70:
+        fb = _sfw(fb.size - 10, 'Bold')
+    y = PANEL_TOP + 70
+    d.text((W // 2, y), big, font=fb, fill=(10, 10, 10), anchor='ma')
+    y += int(fb.size * 1.08)
+    if small:
+        d.text((W // 2, y), small, font=_sfw(44, 'Regular'), fill=(110, 110, 110), anchor='ma')
+        y += 70
+    if badge:
+        fbd = _sfw(64, 'Bold')
+        bw = fbd.getlength(badge) + 50
+        d.rectangle((W // 2 - bw / 2, y + 10, W // 2 + bw / 2, y + 100), fill=(10, 10, 10))
+        d.text((W // 2, y + 18), badge, font=fbd, fill='white', anchor='ma')
+    if source:
+        d.text((W // 2, PANEL_TOP + PANEL_H - 50), source, font=_sfw(26, 'Regular'), fill=(150, 150, 150), anchor='ma')
+    img.save(path)
+
+
+def dots_panel_png(path, n, title=''):
+    """'A room of 100': a white panel of n little people (or dots, when n is big) with one red one."""
+    import math
+    from PIL import Image, ImageDraw
+    img = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rectangle((0, PANEL_TOP, W, PANEL_TOP + PANEL_H), fill='white')
+    if title:
+        d.text((W // 2, PANEL_TOP + 24), title, font=_sfw(40, 'Semibold'), fill=(20, 20, 20), anchor='ma')
+    cols = int(math.ceil(math.sqrt(n)))
+    rows = int(math.ceil(n / cols))
+    gx0, gy0, gw, gh = 140, PANEL_TOP + 90, W - 280, PANEL_H - 120
+    cw, ch = gw / cols, gh / rows
+    red = (rows // 2) * cols + cols // 3                            # one red, a bit left of centre
+    for i in range(n):
+        x, y = gx0 + (i % cols + 0.5) * cw, gy0 + (i // cols + 0.5) * ch
+        col = (220, 40, 40) if i == red else (40, 40, 40)
+        if cols <= 20:                                              # little people
+            r = min(cw, ch) * 0.18
+            d.ellipse((x - r, y - ch * 0.38, x + r, y - ch * 0.38 + 2 * r), fill=col)
+            d.rounded_rectangle((x - r * 1.5, y - ch * 0.05, x + r * 1.5, y + ch * 0.36), int(r), fill=col)
+        else:                                                       # a sea of dots
+            r = max(1.2, min(cw, ch) * 0.32)
+            if i == red:
+                r = max(4, r * 3)
+            d.ellipse((x - r, y - r, x + r, y + r), fill=col if i == red else (175, 175, 175))
+    img.save(path)
+
+
+def card_png(src, path, max_w, max_h):
+    """An image as a rounded card with a white edge and a soft shadow (his receipt / logo / photo cards)."""
+    from PIL import Image, ImageDraw, ImageFilter, ImageOps
+    im = ImageOps.exif_transpose(Image.open(src)).convert('RGB')
+    if im.height > im.width * 1.25:                                  # tall phone shots -> a chunky 4:5 card
+        ch = int(im.width * 1.25)
+        top = int((im.height - ch) * 0.3)
+        im = im.crop((0, top, im.width, top + ch))
+    im.thumbnail((max_w - 16, max_h - 16))
+    w_, h_ = im.size
+    pad = 26
+    out = Image.new('RGBA', (w_ + 16 + pad * 2, h_ + 16 + pad * 2), (0, 0, 0, 0))
+    sh = Image.new('RGBA', out.size, (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rounded_rectangle((pad, pad + 8, pad + w_ + 16, pad + h_ + 24), 26, fill=(0, 0, 0, 110))
+    out = Image.alpha_composite(out, sh.filter(ImageFilter.GaussianBlur(12)))
+    ImageDraw.Draw(out).rounded_rectangle((pad, pad, pad + w_ + 16, pad + h_ + 16), 26, fill='white')
+    mask = Image.new('L', (w_, h_), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, w_ - 1, h_ - 1), 20, fill=255)
+    out.paste(im, (pad + 8, pad + 8), mask)
+    out.save(path)
+    return out.size
+
+
+LITTLE = {'the', 'a', 'an', 'to', 'of', 'and', 'in', 'on', 'for', 'with', 'my', 'your', 'at', 'is', 'i', 'that', 'but', 'or'}
+
+
+def caption_groups(ws, per=4, gap=0.6, phrase=False):
+    """Short caption lines (~4 words), breaking at sentence ends and pauses.
+    phrase=True (aiden): 1-3 words, break at any punctuation, a long word stands alone, and a chunk never
+    ends on a little word like 'the' or 'to' (it moves to the next chunk)."""
     groups, cur = [], []
     for w in ws:
         if re.fullmatch(r'\[.*\]|\(.*\)|\*.*\*', w['w']):
             continue
-        if cur and (len(cur) >= per or w['a'] - cur[-1]['b'] > gap):
+        bare = re.sub(r'\W', '', w['w'])
+        if phrase and len(bare) >= 9 and cur:                       # long word: on its own
             groups.append(cur); cur = []
+        if cur and (len(cur) >= per or w['a'] - cur[-1]['b'] > gap):
+            if phrase and len(cur) > 1 and re.sub(r'\W', '', cur[-1]['w']).lower() in LITTLE:
+                groups.append(cur[:-1]); cur = cur[-1:]
+            else:
+                groups.append(cur); cur = []
         cur.append(w)
-        if re.search(r'[.?!]$', w['w']):
+        if re.search(r'[.?!]$', w['w']) or (phrase and (re.search(r'[,;:]$', w['w']) or len(bare) >= 9)):
             groups.append(cur); cur = []
     if cur:
         groups.append(cur)
@@ -595,7 +872,9 @@ def render_gfx(kind, arg, folder, dur):
 # ---------- plan ----------
 def read_plan(path):
     plan = {'text': [], 'pushin': [], 'reframe': [], 'box': [], 'nocaps': [], 'gfx': [], 'cover': 0.5,
-            'cutaround': None, 'style': None}
+            'cutaround': None, 'style': None, 'preset': DEFAULT_PRESET, 'hookbox': [], 'note': [], 'card': [],
+            'panel': [], 'dots': [], 'split': [], 'speed': SPEED, 'label': [], 'quote': [], 'stamp': [],
+            'emph': set(), 'build': []}
     if not path:
         return plan
     for line in open(path):
@@ -613,8 +892,45 @@ def read_plan(path):
             if not os.path.exists(f):
                 sys.exit('Missing box file: ' + p[2])
             plan['box'].append((float(p[0]), float(p[1]), f, float(p[3]) if len(p) > 3 else 0.0))
+        elif kind == 'preset':
+            name_ = {'tahlia': 'story'}.get(p[0], p[0])        # styles answer to the creator's name too
+            if name_ not in ('aiden', 'story', 'none'):
+                sys.exit('Unknown preset: ' + p[0] + ' (presets: aiden, tahlia/story, none)')
+            plan['preset'] = None if name_ == 'none' else name_
+        elif kind in ('hookbox', 'note'):
+            plan[kind].append((float(p[0]), float(p[1]), ' '.join(p[2:])))
+        elif kind == 'panel':                     # panel S E $700,000 | a year | top 1%@40.7 | IRS, tax year 2023
+            parts = [x.strip() for x in ' '.join(p[2:]).split('|')] + ['', '', '']
+            badge, bt = (parts[2].rsplit('@', 1) + [None])[:2] if '@' in parts[2] else (parts[2], None)
+            plan['panel'].append((float(p[0]), float(p[1]), parts[0], parts[1], badge, float(bt) if bt else None, parts[3]))
+        elif kind == 'dots':                      # dots S E 100 | A room of 100
+            parts = [x.strip() for x in ' '.join(p[2:]).split('|')] + ['']
+            plan['dots'].append((float(p[0]), float(p[1]), int(parts[0]), parts[1]))
+        elif kind == 'split':                     # split S E file [from]: footage fills the top half, him below
+            f = p[2] if os.path.isabs(p[2]) else os.path.join(ac.ROOT, p[2])
+            if not os.path.exists(f):
+                sys.exit('Missing split file: ' + p[2])
+            plan['split'].append((float(p[0]), float(p[1]), f, float(p[3]) if len(p) > 3 else 0.0))
+        elif kind == 'card':
+            f = p[2] if os.path.isabs(p[2]) else os.path.join(ac.ROOT, p[2])
+            if not os.path.exists(f):
+                sys.exit('Missing card file: ' + p[2])
+            pos = next((x for x in p[3:] if x in ('left', 'right', 'center')), 'center')
+            frm = next((float(x) for x in p[3:] if re.fullmatch(r'[\d.]+', x)), 0.0)
+            plan['card'].append((float(p[0]), float(p[1]), f, pos, frm))
         elif kind == 'nocaps':
             plan['nocaps'].append((float(p[0]), float(p[1])))
+        elif kind in ('label', 'quote', 'stamp'):  # story preset: name labels, quotes, time/place stamps
+            plan[kind].append((float(p[0]), float(p[1]), ' '.join(p[2:])))
+            if kind == 'quote':
+                plan['nocaps'].append((float(p[0]), float(p[1])))
+        elif kind == 'build':                     # build S E how the | *f*ck* | am I | already 22?
+            plan['build'].append((float(p[0]), float(p[1]), [x.strip() for x in ' '.join(p[2:]).split('|')]))
+            plan['nocaps'].append((float(p[0]), float(p[1])))
+        elif kind == 'emph':                      # emph really,both : these words show in CAPS in the captions
+            plan['emph'] |= {w.strip().lower() for w in ' '.join(p).split(',') if w.strip()}
+        elif kind == 'speed':                     # whole video faster (default SPEED); 1.0 = normal
+            plan['speed'] = float(p[0])
         elif kind == 'cover':
             plan['cover'] = float(p[0])
         elif kind == 'bar':
@@ -659,6 +975,8 @@ def names(video):
 
 # ---------- cut-around framing ----------
 CYCLE = [(1.0, 0), (1.22, -1), (1.1, 1), (1.34, 0), (1.0, 0), (1.18, 1), (1.28, -1), (1.12, 0)]
+# aiden: hard jump cuts between three framings of the same shot (wide, medium, close), no sideways shifts
+AIDEN_CYCLE = [(1.0, 0), (1.3, 0), (1.0, 0), (1.55, 0), (1.3, 0), (1.0, 0), (1.55, 0)]
 
 
 def cut_points(ws, total, lo, hi):
@@ -689,9 +1007,15 @@ def framing(plan, ws, track, total):
     segs, pts = [], []
     if plan['cutaround']:
         pts = cut_points(ws, total, *plan['cutaround'])
+        forced = sorted(set(round(t, 3) for t in plan.get('_forced', []) if 0.4 < t < total - 0.4))
+        for t in forced:                                             # overlays leave on a cut (aiden)
+            if all(abs(t - q) > 0.6 for q in pts):
+                pts.append(t)
+        pts.sort()
+        cyc = AIDEN_CYCLE if plan.get('preset') == 'aiden' else CYCLE
         bounds = [0.0] + pts + [total]
         for i, (a, b) in enumerate(zip(bounds, bounds[1:])):
-            z, xo = CYCLE[i % len(CYCLE)]
+            z, xo = cyc[i % len(cyc)]
             if z != 1.0:
                 fx, fy = face_centre(track, a, b)
                 segs.append((a, b, str(z), (lambda t, z=z: z), fx, fy, xo * 55, lift(track, a, b, fy, z)))
@@ -729,13 +1053,34 @@ def finish(video, plan_path=None):
     tmp = tempfile.mkdtemp(prefix='finish_')
     raw_track = face_track(video)
     ws = [w for w in json.load(open(words_path)) if not re.fullmatch(r'\[.*\]|\(.*\)|\*.*\*', w['w'])]
+    if plan['preset'] == 'aiden':
+        starts = [w['a'] for w in ws]
+        def snap(t):                     # his edits land ~40ms before the word they belong to
+            near = min(starts, key=lambda a: abs(a - t)) if starts else t
+            return round(max(0.0, near - 0.04), 3) if abs(near - t) < 0.35 else t
+        for key in ('card', 'note', 'panel', 'dots', 'split'):
+            plan[key] = [(snap(x[0]), snap(x[1])) + tuple(x[2:]) for x in plan[key]]
+        plan['hookbox'] = [(x[0], snap(x[1])) + tuple(x[2:]) for x in plan['hookbox']]
+        if not plan['cutaround']:
+            plan['cutaround'] = (1.4, 3.0)                          # his jump cuts: every 1.6-2.9s
+        plan['_forced'] = [x[1] for key in ('card', 'panel', 'dots', 'split', 'hookbox') for x in plan[key]]
+    if plan['preset'] == 'story' and not plan['cutaround']:
+        plan['cutaround'] = (1.5, 2.6)      # talking stretches keep moving (rule 4) without forcing b-roll (rule G0)
     segs, cuts = framing(plan, ws, raw_track, total)
     track = zoomed_track(raw_track, segs)
 
     # One fixed spot each for captions and on-screen text, clear of his face.
-    caps = [c for c in caption_groups(ws)
-            if not any(a <= (c[0] + c[1]) / 2 <= b for a, b in plan['nocaps'])]
-    cap_band = max([block_h(t, CAP_SIZE) for _, _, t in caps] or [int(CAP_SIZE * 1.18)])
+    aiden = plan['preset'] == 'aiden'
+    story = plan['preset'] == 'story'
+    cap_size = 72 if aiden else 76 if story else CAP_SIZE
+    caps = (story_captions(ws) if story else
+            [c for c in caption_groups(ws, per=3 if aiden else 4, phrase=aiden)
+            if not any(a <= (c[0] + c[1]) / 2 <= b for a, b in plan['nocaps'])])
+    loud_words = []
+    if story:
+        caps = [c for c in caps if not any(a <= (c[0] + c[1]) / 2 <= b for a, b in plan['nocaps'])]
+        loud_words = emphasis(video, ws, plan['emph'])
+    cap_band = int(cap_size * 1.18) if aiden else max([block_h(t, cap_size) for _, _, t in caps] or [int(cap_size * 1.18)])
     cap_y, cap_clear = place(track, CAP_PREF, cap_band, 600)
     txt_band = max([block_h(t, TEXT_SIZE) for _, _, t in plan['text']] or [int(TEXT_SIZE * 1.18)])
     shown = [f for f in track if any(a <= f[0] <= b for a, b, _ in plan['text'])] or track
@@ -755,7 +1100,14 @@ def finish(video, plan_path=None):
         if a > t:
             lines += [f"file '{blank}'", f'duration {a - t:.3f}']
         png = os.path.join(tmp, f'cap{i:03}.png')
-        text_png(text, png, CAP_SIZE, cap_y)
+        if story:                        # her captions: lowercase, light, placed wherever the shot is clear
+            # his call (2026-12-10): one word at a time, dead centre of the screen
+            big = any(a - 0.02 <= x < b - 0.01 for x in loud_words) or \
+                any(re.sub(r'\W', '', w_).lower() in plan['emph'] for w_ in text.split())
+            story_text_png(text.upper() if big else text, png, int(cap_size * 1.45) if big else cap_size, H // 2,
+                           cx=W // 2, heavy=big)
+        else:
+            text_png(text, png, cap_size, cap_y, caps=aiden)
         lines += [f"file '{png}'", f'duration {b - a:.3f}']
         t = b
     lines += [f"file '{blank}'", f'duration {max(0.04, total - t):.3f}', f"file '{blank}'"]
@@ -825,6 +1177,92 @@ def finish(video, plan_path=None):
                      f"enable='between(t,{s},{e})'[o{k}]")
         prev, k = f'o{k}', k + 1
 
+    def overlay_png(png, s, e, fade=0.12):
+        nonlocal prev, k
+        if aiden or story:
+            fade = 0                                                # overlays hard-cut in and out
+        cmd.extend(['-loop', '1', '-framerate', '30', '-t', str(total), '-i', png])
+        chain.append(f"[{k}:v]format=rgba" + (f",fade=t=in:st={s:.2f}:d={fade}:alpha=1" if fade else '') + f"[l{k}]")
+        chain.append(f"[{prev}][l{k}]overlay=0:0:enable='between(t,{s},{e})'[o{k}]")
+        prev, k = f'o{k}', k + 1
+
+    HOOKBOX_TOP = 110
+    hook_h = {}
+    for i, (s, e, text) in enumerate(plan['hookbox']):              # white hook box pinned at the top
+        png = os.path.join(tmp, f'hookbox{i:02}.png')
+        hook_h[i] = (label_box_png(text, png, HOOKBOX_TOP, size=54, max_w=860, weight='Medium', radius=6) if aiden
+                     else label_box_png(text, png, HOOKBOX_TOP, size=58, max_w=880))
+        overlay_png(png, s, e)
+    def under_hook(s, e):
+        hs = [hook_h[i] for i, (a, b, _) in enumerate(plan['hookbox']) if a < e and s < b]
+        return HOOKBOX_TOP + (max(hs) + 18 if hs else 0)
+    for i, (s, e, text) in enumerate(plan['note']):                 # number notes that stack line by line
+        slot = sum(1 for a, b, _ in plan['note'][:i] if a <= s < b)
+        png = os.path.join(tmp, f'note{i:02}.png')
+        label_box_png(text, png, under_hook(s, e) + slot * 96, size=50)
+        overlay_png(png, s, e, fade=0.08)
+    for i, (s, e, f, frm) in enumerate(plan['split']):              # footage across the top half, him below
+        dur = e - s
+        if f.lower().endswith(ac.IMAGE_EXT):
+            cmd.extend(['-loop', '1', '-framerate', '30', '-t', str(dur), '-i', f])
+        else:
+            cmd.extend(['-ss', str(frm), '-t', str(dur), '-i', f])
+        chain.append(f"[{k}:v]scale={W}:{H // 2}:force_original_aspect_ratio=increase,crop={W}:{H // 2},setsar=1,"
+                     f"fps=30,setpts=PTS-STARTPTS+{s}/TB[sp{k}]")
+        chain.append(f"[{prev}][sp{k}]overlay=0:0:eof_action=pass:enable='between(t,{s},{e})'[o{k}]")
+        prev, k = f'o{k}', k + 1
+    for i, (s, e, big, small, badge, bt, source) in enumerate(plan['panel']):   # data panels: number, unit, badge
+        for j, (a, b, with_badge) in enumerate([(s, bt, False), (bt, e, True)] if (badge and bt) else
+                                                 [(s, e, bool(badge))]):
+            png = os.path.join(tmp, f'panel{i:02}_{j}.png')
+            data_panel_png(png, big, small, badge if with_badge else '', source)
+            overlay_png(png, a, b)
+    for i, (s, e, n, title) in enumerate(plan['dots']):              # "a room of 100": one red dot among n
+        png = os.path.join(tmp, f'dots{i:02}.png')
+        dots_panel_png(png, n, title)
+        overlay_png(png, s, e)
+    for i, (s, e, f, pos, frm) in enumerate(plan['card']):          # rounded receipt / logo / photo cards
+        small = pos in ('left', 'right')
+        mw, mh = (430, 500) if small else (600, 600)
+        cx = {'left': SAFE_X - 215, 'right': SAFE_X + 215, 'center': SAFE_X}[pos]
+        top = max(under_hook(s, e), 140)
+        src = f
+        if not f.lower().endswith(ac.IMAGE_EXT):                    # a video card shows a still of that moment
+            src = os.path.join(tmp, f'cardsrc{i:02}.jpg')
+            ac.run([FFMPEG, '-v', 'error', '-y', '-ss', str(frm), '-i', f, '-frames:v', '1', src])
+        cp = os.path.join(tmp, f'card{i:02}.png')
+        cw, ch = card_png(src, cp, mw, mh)
+        from PIL import Image
+        full = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+        full.paste(Image.open(cp), (int(cx - cw / 2), int(top)))
+        full.save(cp)
+        overlay_png(cp, s, e)
+
+    for i, (s, e, parts) in enumerate(plan['build']):               # lines that stack up as they're said
+        times, j = [], 0
+        for part in parts:                                          # each line appears on its first spoken word
+            first = re.sub(r'\W', '', part.split()[0].strip('*')).lower()
+            hit = next((w_['a'] for w_ in ws if w_['a'] >= s - 0.05 and re.sub(r'\W', '', w_['w']).lower() == first
+                        and (not times or w_['a'] > times[-1])), None)
+            times.append(hit if hit is not None else (times[-1] + 0.4 if times else s))
+        for j in range(len(parts)):
+            png = os.path.join(tmp, f'build{i:02}_{j}.png')
+            build_png(parts[:j + 1], png)
+            overlay_png(png, max(s, times[j]), times[j + 1] if j + 1 < len(parts) else e)
+    for i, (s, e, text) in enumerate(plan['label']):                # tilted name label pointing at the face
+        fx, fy = face_centre(track, s, e)
+        png = os.path.join(tmp, f'label{i:02}.png')
+        label_png(text, png, fx, fy)
+        overlay_png(png, s, e)
+    for i, (s, e, text) in enumerate(plan['quote']):                # a quote on screen, centred
+        png = os.path.join(tmp, f'quote{i:02}.png')
+        story_text_png(f'“{text}”', png, 70, H // 2, quote=True, cx=W // 2)
+        overlay_png(png, s, e)
+    for i, (s, e, text) in enumerate(plan['stamp']):                # time / place stamp
+        png = os.path.join(tmp, f'stamp{i:02}.png')
+        stamp_png(text, png)
+        overlay_png(png, s, e)
+
     for i, (s, e, text) in enumerate(plan['text']):                 # bold on-screen text at the hook spot
         png = os.path.join(tmp, f'text{i:02}.png')
         text_png(text, png, TEXT_SIZE, hook_y)
@@ -834,28 +1272,30 @@ def finish(video, plan_path=None):
 
     cmd += ['-f', 'concat', '-safe', '0', '-i', cap_list]           # captions on top
     chain.append(f"[{k}:v]fps=30,format=rgba[caps]")
-    chain.append(f"[{prev}][caps]overlay=0:0:eof_action=pass,fps=30,format=yuv420p[vout]")
-    # Voice: rumble out, light denoise, gentle compression, levelled to -14 LUFS for phones.
+    sp = plan['speed']
+    # Speed-up last, after every overlay and caption is placed, so all timings stay in sync.
+    chain.append(f"[{prev}][caps]overlay=0:0:eof_action=pass,setpts=PTS/{sp},fps=30,format=yuv420p[vout]")
+    # Voice: rumble out, light denoise, gentle compression, sped up (pitch kept), levelled to -14 LUFS for phones.
     chain.append('[0:a]highpass=f=80,afftdn=nf=-25,acompressor=threshold=-20dB:ratio=3:attack=5:release=120,'
-                 'loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[aout]')
+                 f'atempo={sp},loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[aout]')
 
     out = os.path.join(ac.OUT, name + '_final.mp4')
-    cmd += ['-filter_complex', ';'.join(chain), '-map', '[vout]', '-map', '[aout]', '-t', f'{total:.3f}',
+    cmd += ['-filter_complex', ';'.join(chain), '-map', '[vout]', '-map', '[aout]', '-t', f'{total / sp:.3f}',
             '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-r', '30',
             '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', out]
     ac.run(cmd)
     cover = os.path.join(ac.OUT, name + '_cover.jpg')
-    ac.run([FFMPEG, '-v', 'error', '-y', '-ss', str(plan['cover']), '-i', out, '-frames:v', '1', '-q:v', '2', cover])
-    meta = {'source': video, 'plan': plan_path, 'total': round(total, 3), 'cuts': cuts,
+    ac.run([FFMPEG, '-v', 'error', '-y', '-ss', str(plan['cover'] / sp), '-i', out, '-frames:v', '1', '-q:v', '2', cover])
+    meta = {'source': video, 'plan': plan_path, 'total': round(total, 3), 'cuts': cuts, 'speed': sp,
             'style': video_look, 'looks_used': sorted(used_looks),
-            'caption_y': cap_y, 'caption_clear': round(cap_clear, 3),
-            'hook_y': hook_y, 'hook_clear': round(hook_clear, 3), 'box_h': box_h,
+            'caption_y': cap_y, 'caption_clear': None if story else round(cap_clear, 3),   # story: placed per shot
+            'hook_y': hook_y, 'hook_clear': round(hook_clear, 3) if plan['text'] else None, 'box_h': box_h,
             'faces_found': round(sum(1 for f in track if len(f) > 1) / max(1, len(track)), 3)}
     json.dump(meta, open(os.path.join(ac.OUT, name + '_final.json'), 'w'), indent=1)
     print(f"{len(caps)} caption lines at y={cap_y} ({cap_clear:.0%} clear of face), "
           f"text at y={hook_y} ({hook_clear:.0%} clear), {len(plan['text'])} text, {len(plan['box'])} boxes, "
           f"{len(plan['gfx'])} graphics, {len(cuts)} cut-around cuts, {len(plan['reframe'])} reframes, "
-          f"{len(plan['pushin'])} push-in. Style: {video_look}. {total:.1f}s")
+          f"{len(plan['pushin'])} push-in. Style: {video_look}. {total:.1f}s -> {total / sp:.1f}s at {sp}x")
     for label, c in (('Captions', cap_clear), ('Hook text', hook_clear)):
         if c < CLEAR:
             print(f'WARNING: {label} only {c:.0%} clear of his face: no spot in the top two-thirds was clearer.')
@@ -882,7 +1322,8 @@ def screen_events(name, total):
                 ev += [float(p[0]), float(p[0]) + float(p[1])]
     fin = os.path.join(ac.OUT, name + '_FINISH.txt')
     plan = read_plan(fin) if os.path.exists(fin) else read_plan(None)
-    for s, e, *_ in plan['text'] + plan['box'] + plan['reframe']:
+    for s, e, *_ in (plan['text'] + plan['box'] + plan['reframe'] + plan['card'] + plan['panel'] + plan['dots']
+                     + plan['split'] + plan['note'] + plan['hookbox']):
         ev += [s, e]
     ev += [s for s, *_ in plan['pushin']]
     ev += [g[1] for g in plan['gfx']] + [g[2] for g in plan['gfx']]
@@ -894,26 +1335,30 @@ def check(video, *_):
     meta_path = os.path.join(ac.OUT, name + '_final.json')
     meta = json.load(open(meta_path)) if os.path.exists(meta_path) else {}
     ws = [w for w in json.load(open(base + '.words.json')) if not re.fullmatch(r'\[.*\]|\(.*\)|\*.*\*', w['w'])]
-    total = ac.duration(video)
+    sp = meta.get('speed', 1.0)
+    total = ac.duration(video) * sp            # back on the edit's own timeline (plans are written on it)
     res = []
 
-    first = ws[0]['a'] if ws else 99
+    first = (ws[0]['a'] if ws else 99) / sp
     res.append((first <= 0.1, f'First word at {first:.2f}s (rule 1: within 0.1s)'
                 + ('' if first <= 0.1 else f'. Re-cut with --keep starting at {max(0, first - 0.04):.2f}')))
 
     events, plan = screen_events(name, total)
     events = sorted(set(events) | {round(c, 2) for c in meta.get('cuts', [])})
-    hook = [t for t in plan['text'] if t[0] <= 0.05]
+    hook = [t[:2] + (t[2] if isinstance(t[2], str) else ' / '.join(t[2]),) for t in
+            plan['text'] + plan['hookbox'] + plan['label'] + plan['stamp'] + plan['quote'] + plan['build'] if t[0] <= 0.05]
     res.append((bool(hook), 'On-screen hook on the first frame' + (f': "{hook[0][2]}"' if hook else ': MISSING')))
 
-    gaps = [(a, b) for a, b in zip(events, events[1:]) if b - a > 3.0]
+    pushes = [(s0, e0) for s0, e0, _ in plan['pushin']]          # a slow push-in is a deliberate hold (rule 4's exception)
+    gaps = [(a, b) for a, b in zip(events, events[1:]) if (b - a) / sp > 3.0
+            and not any(s0 - 0.3 <= a and b <= e0 + 0.3 for s0, e0 in pushes)]
     res.append((not gaps, f'Screen changes at least every 3s ({len(events) - 2} changes)'))
     for a, b in gaps:
         said = ' '.join(w['w'] for w in ws if a <= w['a'] < b)
         res.append((False, f'  {a:.1f}-{b:.1f}s ({b - a:.1f}s, no change). Said: "{said[:90]}"'))
 
     for key, label in (('caption_clear', 'Captions'), ('hook_clear', 'Hook text')):
-        if key in meta:
+        if key in meta and meta[key] is not None:
             res.append((meta[key] >= CLEAR, f'{label} clear of his face {meta[key]:.0%} of the time (need 95%)'))
     if meta.get('faces_found', 1) < 0.5:
         res.append((True, f"Note: face found in only {meta['faces_found']:.0%} of samples (b-roll or side-on), "
